@@ -60,7 +60,7 @@ means no target square is available.
   covers the king moving, the rook moving and the rook being captured with no
   separate cases.
 
-- `include/search.h`, `src/search.c` hold the search result type, material evaluation (`evaluate`, pawn 100, knight and bishop 300, rook 500, queen 900 centipawns) the sequential search (`search_sequential`) and the static root split (`search_static`).
+- `include/search.h`, `src/search.c` hold the search result type, material evaluation (`evaluate`, pawn 100, knight and bishop 300, rook 500, queen 900 centipawns) the sequential search (`search_sequential`), the static root split (`search_static`) and the dynamic root split (`search_dynamic`).
 
   the search is negamax with alpha-beta, the same recursion as
   `document/baseline/alphabeta.c` but on real positions. a position with no legal
@@ -88,7 +88,10 @@ means no target square is available.
 
 - `src/main.c` reads the command line, runs the search and times it.
 
-The dynamic root split and the hybrid remain unfinished.
+the dynamic root split gives each thread a shared mutex-protected queue of root moves.
+threads read the shared root alpha under a result lock, search their assigned
+subtree, and publish a better result and move under the same lock. the hybrid
+remains unfinished.
 
 Everything builds with `-O2 -pthread`.
 

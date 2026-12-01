@@ -42,6 +42,9 @@ SearchResult search_sequential(const Board *board, int depth);
 //static root split, root moves dealt round-robin to threads (1 to MAX_THREADS) that each keep a private alpha
 SearchResult search_static(const Board *board, int depth, int threads);
 
+//dynamic root split, threads pull root moves from a shared queue and share a root alpha
+SearchResult search_dynamic(const Board *board, int depth, int threads);
+
 //material score in centipawns from the side to move's view
 int evaluate(const Board *board);
 

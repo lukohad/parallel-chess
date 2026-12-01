@@ -133,71 +133,117 @@ SearchResult search_static(const Board *board, int depth, int threads)
     return result;
 }
 
-// STRUCTURE Thread:
-//     State: IDLE | BUSY
-//     CurrentTask: Task | NULL
+typedef enum {
+    DYNAMIC_UNASSIGNED,
+    DYNAMIC_ASSIGNED,
+    DYNAMIC_COMPLETED
+} DynamicTaskStatus;
 
-// STRUCTURE Task:
-//     Move: Move  \* first the move to search from
-//     Status: UNASSIGNED | ASSIGNED | COMPLETED
-//     Result: SearchResult
+typedef struct {
+    Move move;
+    DynamicTaskStatus status;
+    SearchResult result;
+} DynamicTask;
 
-// STRUCTURE SearchState:
-//     Board: Board
-//     Depth: int
-//     Tasks: List of Task
-//     ThreadCount: int
-//     SearchResult: SearchResult
-//     ResultLock: Mutex
+typedef struct {
+    const Board *board;
+    int depth;
+    DynamicTask *tasks;
+    int task_count;
+    pthread_mutex_t task_lock;
+    SearchResult result;
+    pthread_mutex_t result_lock;
+} DynamicSearchState;
 
-// DYNAMIC_ROOT_SPLIT:
-//     RootSearchState <-- INIT_SEARCH_STATE
-//     Tasks <-- MAKE_TASKS(LEGAL_ROOT_MOVES)
+// choose the lowest-numbered unassigned task so completion and tie order are deterministic
+static DynamicTask *dynamic_choose_task(DynamicSearchState *state)
+{
+    pthread_mutex_lock(&state->task_lock);
+    for (int i = 0; i < state->task_count; ++i) {
+        if (state->tasks[i].status == DYNAMIC_UNASSIGNED) {
+            state->tasks[i].status = DYNAMIC_ASSIGNED;
+            pthread_mutex_unlock(&state->task_lock);
+            return &state->tasks[i];
+        }
+    }
+    pthread_mutex_unlock(&state->task_lock);
+    return NULL;
+}
 
-//     Threads <-- INIT_THREADS
+static void *dynamic_worker(void *arg)
+{
+    DynamicSearchState *state = arg;
+    for (;;) {
+        DynamicTask *task = dynamic_choose_task(state);
+        if (task == NULL) return NULL;
 
-//     For Thread in Threads:
-//         START_THREAD(WORKER, Thread, RootSearchState)
+        SearchResult result = {0};
+        Board next;
+        make_move(state->board, task->move, &next);
 
-//     For Thread in Threads:
-//         JOIN_THREAD(Thread)
+        pthread_mutex_lock(&state->result_lock);
+        int alpha = state->result.score;
+        pthread_mutex_unlock(&state->result_lock);
 
-//     Return AGGREGATE_RESULTS(Tasks)
+        result.score = -negamax(&next, state->depth - 1, 1, -INF, -alpha, &result);
+        result.best_move = task->move;
+        result.has_best_move = true;
+        printf("score %d\n", result.score);
 
-// INIT_THREAD:
-//     State <-- IDLE
-//     Task <-- NULL
+        pthread_mutex_lock(&state->result_lock);
+        if (result.score > state->result.score) {
+            state->result.score = result.score;
+            state->result.best_move = task->move;
+            state->result.has_best_move = true;
+        }
+        pthread_mutex_unlock(&state->result_lock);
 
-// INIT_SEARCH_STATE:
-//     Root <-- CurrentPosition
-//     Depth <-- SearchDepth
+        pthread_mutex_lock(&state->task_lock);
+        task->result = result;
+        state->tasks[task - state->tasks].status = DYNAMIC_COMPLETED;
+        pthread_mutex_unlock(&state->task_lock);
+    }
+}
 
-// CHOOSE_TASK(Tasks):
-//     Lock Tasks
+// dynamic root split; threads pull one root move at a time and update a shared alpha
+SearchResult search_dynamic(const Board *board, int depth, int threads)
+{
+    MoveList moves;
+    generate_legal_moves(board, &moves);
+    if (depth < 1 || moves.count == 0) return search_sequential(board, depth);
+    if (threads < 1) threads = 1;
+    if (threads > MAX_THREADS) threads = MAX_THREADS;
+    order_moves(&moves);
 
-//     Task <-- FIRST Unassigned Task   \* current minimal abstraction, replaceable by heuristics
+    DynamicSearchState state = {
+        .board = board,
+        .depth = depth,
+        .task_count = moves.count,
+        .result = {.score = -INF, .nodes = 1, .has_best_move = false},
+    };
+    state.tasks = calloc((size_t)moves.count, sizeof(*state.tasks));
+    if (state.tasks == NULL) die("search_dynamic: calloc failed\n");
+    for (int i = 0; i < moves.count; ++i) {
+        state.tasks[i].move = moves.moves[i];
+        state.tasks[i].status = DYNAMIC_UNASSIGNED;
+    }
+    if (pthread_mutex_init(&state.task_lock, NULL) != 0 ||
+        pthread_mutex_init(&state.result_lock, NULL) != 0)
+        die("search_dynamic: pthread_mutex_init failed\n");
 
-//     If Task exists:
-//         Task.Status <-- ASSIGNED
+    pthread_t ids[MAX_THREADS];
+    for (int t = 0; t < threads; ++t)
+        if (pthread_create(&ids[t], NULL, dynamic_worker, &state) != 0)
+            die("search_dynamic: pthread_create failed\n");
+    for (int t = 0; t < threads; ++t)
+        if (pthread_join(ids[t], NULL) != 0)
+            die("search_dynamic: pthread_join failed\n");
 
-//     Unlock Tasks
-//     return Task
+    for (int i = 0; i < moves.count; ++i)
+        state.result.nodes += state.tasks[i].result.nodes;
 
-// WORKER(Thread, RootSearchState):
-//     While True:
-//         Task <-- CHOOSE_TASK(RootSearchState.Tasks)
-
-//         If Task is NULL:
-//             EXIT
-//         Thread.Status <-- BUSY
-//         Thread.CurrentTask <-- Task
-
-//         Result <-- SEARCH(Task, Thread)  \* subtree evaluation
-
-//         Lock Tasks
-//         Task.Result <-- Result
-//         Task.Status <-- COMPLETED
-//         Unlock Tasks
-
-//         Thread.CurrentTask <-- NULL
-//         Thread.Status <-- IDLE
+    pthread_mutex_destroy(&state.task_lock);
+    pthread_mutex_destroy(&state.result_lock);
+    free(state.tasks);
+    return state.result;
+}

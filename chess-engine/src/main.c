@@ -18,13 +18,14 @@ static double now(void)
 int main(int argc, char **argv)
 {
     bool sequential = argc > 1 && strcmp(argv[1], "sequential") == 0;
-    bool parallel = argc > 1 && strcmp(argv[1], "static") == 0;
+    bool parallel = argc > 1 && (strcmp(argv[1], "static") == 0 ||
+                                 strcmp(argv[1], "dynamic") == 0);
     int depth = argc > 2 ? atoi(argv[2]) : 0;
     int threads = argc > 3 ? atoi(argv[3]) : 0;
     bool threads_ok = sequential ? threads == 1 : threads >= 1 && threads <= MAX_THREADS;
     if (!(sequential || parallel) || depth < 1 || !threads_ok || argc > 5) {
-        fprintf(stderr, "usage is ppchess sequential|static depth threads [fen]\n"
-                        "sequential takes 1 thread, static takes 1 to %d, the start position is used when fen is left out\n",
+        fprintf(stderr, "usage is ppchess sequential|static|dynamic depth threads [fen]\n"
+                        "sequential takes 1 thread, static/dynamic take 1 to %d, the start position is used when fen is left out\n",
                 MAX_THREADS);
         return 1;
     }
@@ -37,7 +38,10 @@ int main(int argc, char **argv)
     board_print(&board);
 
     double start = now();
-    SearchResult result = sequential ? search_sequential(&board, depth) : search_static(&board, depth, threads);
+    SearchResult result;
+    if (sequential) result = search_sequential(&board, depth);
+    else if (strcmp(argv[1], "static") == 0) result = search_static(&board, depth, threads);
+    else result = search_dynamic(&board, depth, threads);
     double seconds = now() - start;
 
     Move m = result.best_move;
