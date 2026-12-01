@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include "movegen.h"
+#include <pthread.h>
 
 /*
 best_move:     move selected by the search algorithm.
@@ -24,6 +25,31 @@ typedef struct {
     uint64_t nodes;
     bool has_best_move;
 } SearchResult;
+
+// States for tasks assigend in dynamic root split search.
+typedef enum {
+    DYNAMIC_UNASSIGNED, // Initial state
+    DYNAMIC_ASSIGNED,   // Worker assigned
+    DYNAMIC_COMPLETED   // Search completed
+} DynamicTaskStatus;
+
+// Each task in dynamic root split corresponds to a move branch from the root subtree position.
+typedef struct {
+    Move move;                  // Branch from root
+    DynamicTaskStatus status;   // Current state of the task
+    SearchResult result;        // Evaluation result of the task after search completion
+} DynamicTask;
+
+// Search state for dynamic root split, shared among threads.
+typedef struct {
+    const Board *board;             // Copy of board state for subtree.
+    int depth;                      // Current depth of search.
+    DynamicTask *tasks;             // Array of tasks corresponding to root moves.
+    int task_count;                 // Total number of tasks (root moves) to be processed.
+    pthread_mutex_t task_lock;      // Lock for synchronizing access to tasks.
+    SearchResult result;            // Global best result across all threads.
+    pthread_mutex_t result_lock;    // Lock for synchronizing access to the global best result.
+} DynamicSearchState;
 
 /*
 searches a chess position using a single thread.

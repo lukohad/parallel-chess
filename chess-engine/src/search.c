@@ -133,27 +133,11 @@ SearchResult search_static(const Board *board, int depth, int threads)
     return result;
 }
 
-typedef enum {
-    DYNAMIC_UNASSIGNED,
-    DYNAMIC_ASSIGNED,
-    DYNAMIC_COMPLETED
-} DynamicTaskStatus;
-
-typedef struct {
-    Move move;
-    DynamicTaskStatus status;
-    SearchResult result;
-} DynamicTask;
-
-typedef struct {
-    const Board *board;
-    int depth;
-    DynamicTask *tasks;
-    int task_count;
-    pthread_mutex_t task_lock;
-    SearchResult result;
-    pthread_mutex_t result_lock;
-} DynamicSearchState;
+/*
+    ===================================================================
+    Dynamic Root Split: Root moves are assigned dynamically to threads.
+    ===================================================================
+*/
 
 // Abstraction for task selection. Thread-safe selection of available tasks.
 // Currently traverses the task list until the FIRST available task is found. This is a simple implementation, but it can be improved in the future.
