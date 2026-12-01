@@ -132,3 +132,72 @@ SearchResult search_static(const Board *board, int depth, int threads)
     }
     return result;
 }
+
+// STRUCTURE Thread:
+//     State: IDLE | BUSY
+//     CurrentTask: Task | NULL
+
+// STRUCTURE Task:
+//     Move: Move  \* first the move to search from
+//     Status: UNASSIGNED | ASSIGNED | COMPLETED
+//     Result: SearchResult
+
+// STRUCTURE SearchState:
+//     Board: Board
+//     Depth: int
+//     Tasks: List of Task
+//     ThreadCount: int
+//     SearchResult: SearchResult
+//     ResultLock: Mutex
+
+// DYNAMIC_ROOT_SPLIT:
+//     RootSearchState <-- INIT_SEARCH_STATE
+//     Tasks <-- MAKE_TASKS(LEGAL_ROOT_MOVES)
+
+//     Threads <-- INIT_THREADS
+
+//     For Thread in Threads:
+//         START_THREAD(WORKER, Thread, RootSearchState)
+
+//     For Thread in Threads:
+//         JOIN_THREAD(Thread)
+
+//     Return AGGREGATE_RESULTS(Tasks)
+
+// INIT_THREAD:
+//     State <-- IDLE
+//     Task <-- NULL
+
+// INIT_SEARCH_STATE:
+//     Root <-- CurrentPosition
+//     Depth <-- SearchDepth
+
+// CHOOSE_TASK(Tasks):
+//     Lock Tasks
+
+//     Task <-- FIRST Unassigned Task   \* current minimal abstraction, replaceable by heuristics
+
+//     If Task exists:
+//         Task.Status <-- ASSIGNED
+
+//     Unlock Tasks
+//     return Task
+
+// WORKER(Thread, RootSearchState):
+//     While True:
+//         Task <-- CHOOSE_TASK(RootSearchState.Tasks)
+
+//         If Task is NULL:
+//             EXIT
+//         Thread.Status <-- BUSY
+//         Thread.CurrentTask <-- Task
+
+//         Result <-- SEARCH(Task, Thread)  \* subtree evaluation
+
+//         Lock Tasks
+//         Task.Result <-- Result
+//         Task.Status <-- COMPLETED
+//         Unlock Tasks
+
+//         Thread.CurrentTask <-- NULL
+//         Thread.Status <-- IDLE
