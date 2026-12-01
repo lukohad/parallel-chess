@@ -155,7 +155,8 @@ typedef struct {
     pthread_mutex_t result_lock;
 } DynamicSearchState;
 
-// choose the lowest-numbered unassigned task so completion and tie order are deterministic
+// Abstraction for task selection. Thread-safe selection of available tasks.
+// Currently traverses the task list until the FIRST available task is found. This is a simple implementation, but it can be improved in the future.
 static DynamicTask *dynamic_choose_task(DynamicSearchState *state)
 {
     pthread_mutex_lock(&state->task_lock);
@@ -170,10 +171,13 @@ static DynamicTask *dynamic_choose_task(DynamicSearchState *state)
     return NULL;
 }
 
+// Main working loop for each thread in the dynamic search.
 static void *dynamic_worker(void *arg)
 {
+    // receive initial root state
     DynamicSearchState *state = arg;
     for (;;) {
+        // Choose a task to work on. Exit loop on no tasks remaining.
         DynamicTask *task = dynamic_choose_task(state);
         if (task == NULL) return NULL;
 
@@ -185,11 +189,12 @@ static void *dynamic_worker(void *arg)
         int alpha = state->result.score;
         pthread_mutex_unlock(&state->result_lock);
 
+        // Each thread performs a negamax search on the assigned task, using the current best score as alpha.
         result.score = -negamax(&next, state->depth - 1, 1, -INF, -alpha, &result);
         result.best_move = task->move;
         result.has_best_move = true;
-        printf("score %d\n", result.score);
 
+        // Update global best result state if this thread's result is better than the current best.
         pthread_mutex_lock(&state->result_lock);
         if (result.score > state->result.score) {
             state->result.score = result.score;
@@ -198,6 +203,7 @@ static void *dynamic_worker(void *arg)
         }
         pthread_mutex_unlock(&state->result_lock);
 
+        // Global update to tasks state.
         pthread_mutex_lock(&state->task_lock);
         task->result = result;
         state->tasks[task - state->tasks].status = DYNAMIC_COMPLETED;
@@ -205,7 +211,9 @@ static void *dynamic_worker(void *arg)
     }
 }
 
-// dynamic root split; threads pull one root move at a time and update a shared alpha
+// Dynamic Root Split: Root moves are assigned dynamically to threads.
+// Each thread picks up a new task as soon as it finishes its current one.
+// The best result is determined after all threads have completed their tasks.
 SearchResult search_dynamic(const Board *board, int depth, int threads)
 {
     MoveList moves;
@@ -215,32 +223,46 @@ SearchResult search_dynamic(const Board *board, int depth, int threads)
     if (threads > MAX_THREADS) threads = MAX_THREADS;
     order_moves(&moves);
 
+    // Set initial Root State for the dynamic search.
     DynamicSearchState state = {
-        .board = board,
-        .depth = depth,
-        .task_count = moves.count,
+        .board = board,             // Copy of board state for subtree.
+        .depth = depth,             // Current depth of search.
+        .task_count = moves.count,  // Tasks corresponds to branching moves from root.
         .result = {.score = -INF, .nodes = 1, .has_best_move = false},
     };
+
+    // Assign Initial Tasks from the Root Move.
     state.tasks = calloc((size_t)moves.count, sizeof(*state.tasks));
     if (state.tasks == NULL) die("search_dynamic: calloc failed\n");
     for (int i = 0; i < moves.count; ++i) {
         state.tasks[i].move = moves.moves[i];
         state.tasks[i].status = DYNAMIC_UNASSIGNED;
     }
+
+    // Initialize locks for task and result assignment.
+    // These locks are used to ensure thread safety when accessing shared state.
     if (pthread_mutex_init(&state.task_lock, NULL) != 0 ||
-        pthread_mutex_init(&state.result_lock, NULL) != 0)
+        pthread_mutex_init(&state.result_lock, NULL) != 0) {
         die("search_dynamic: pthread_mutex_init failed\n");
+    }
 
+    // Initialize threads as workers and begin dynamic search.
     pthread_t ids[MAX_THREADS];
-    for (int t = 0; t < threads; ++t)
-        if (pthread_create(&ids[t], NULL, dynamic_worker, &state) != 0)
+    for (int t = 0; t < threads; ++t) {
+        if (pthread_create(&ids[t], NULL, dynamic_worker, &state) != 0) {
             die("search_dynamic: pthread_create failed\n");
-    for (int t = 0; t < threads; ++t)
-        if (pthread_join(ids[t], NULL) != 0)
+        }
+    }
+    // Wait for all threads to finish their work.
+    for (int t = 0; t < threads; ++t) {
+        if (pthread_join(ids[t], NULL) != 0) {
             die("search_dynamic: pthread_join failed\n");
-
-    for (int i = 0; i < moves.count; ++i)
+        }
+    }
+    // Get best move.
+    for (int i = 0; i < moves.count; ++i) {
         state.result.nodes += state.tasks[i].result.nodes;
+    }
 
     pthread_mutex_destroy(&state.task_lock);
     pthread_mutex_destroy(&state.result_lock);
